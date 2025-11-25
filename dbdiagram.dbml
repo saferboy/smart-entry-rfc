@@ -1,0 +1,772 @@
+// DBML generated from Prisma Schema
+
+Enum UserRole {
+  ADMIN
+  OPERATOR
+  TECHNICAL
+  ACCOUNTANT
+  HR
+}
+
+Enum UserStatus {
+  ACTIVE
+  INACTIVE
+  BLOCKED
+  PENDING
+}
+
+Table User {
+  id varchar [primary key, default: `uuid()`]
+  username varchar [unique, not null]
+  email varchar [unique]
+  passwordHash varchar [not null]
+  role UserRole [not null]
+  status UserStatus [default: 'PENDING', not null]
+  firstName varchar [not null]
+  lastName varchar [not null]
+  middleName varchar
+  phone varchar
+  avatar varchar
+  failedLoginCount integer [default: 0, not null]
+  lockedUntil timestamp
+  lastLogin timestamp
+  lastLoginIp varchar
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+  createdBy varchar
+}
+
+Table Session {
+  id varchar [primary key, default: `uuid()`]
+  userId varchar [not null]
+  token varchar [unique, not null]
+  refreshToken varchar [unique]
+  ipAddress varchar [not null]
+  userAgent varchar [not null]
+  deviceInfo varchar
+  expiresAt timestamp [not null]
+  lastActivity timestamp [default: `now()`, not null]
+  isActive boolean [default: true, not null]
+  createdAt timestamp [default: `now()`, not null]
+}
+
+Ref: Session.userId > User.id [delete: cascade]
+
+Table AuditLog {
+  id varchar [primary key, default: `uuid()`]
+  userId varchar
+  action varchar [not null]
+  module varchar [not null]
+  entityType varchar
+  entityId varchar
+  oldValue json
+  newValue json
+  ipAddress varchar [not null]
+  userAgent varchar
+  status varchar [not null]
+  errorMessage varchar
+  createdAt timestamp [default: `now()`, not null]
+}
+
+Ref: AuditLog.userId > User.id [delete: set null]
+
+Table TicketCategory {
+  id varchar [primary key, default: `uuid()`]
+  name varchar [not null]
+  nameUz varchar
+  nameRu varchar
+  nameEn varchar
+  description varchar
+  type TicketType [not null]
+  basePrice decimal(10,2) [not null]
+  currency varchar [default: 'UZS', not null]
+  validityDays integer [default: 1, not null]
+  maxUsageCount integer [default: 1, not null]
+  isActive boolean [default: true, not null]
+  color varchar
+  icon varchar
+  sortOrder integer [default: 0, not null]
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Enum TicketType {
+  SINGLE
+  GROUP
+  VIP
+  STUDENT
+  CHILD
+  SENIOR
+  SEASON
+  EVENT
+}
+
+Table Ticket {
+  id varchar [primary key, default: `uuid()`]
+  ticketNumber varchar [unique, not null]
+  qrCode varchar [unique, not null]
+  categoryId varchar [not null]
+  sellerId varchar [not null]
+  shiftId varchar
+  price decimal(10,2) [not null]
+  discount decimal(10,2) [default: 0, not null]
+  finalPrice decimal(10,2) [not null]
+  paymentMethod PaymentMethod [not null]
+  status TicketStatus [default: 'SOLD', not null]
+  validFrom timestamp [not null]
+  validUntil timestamp [not null]
+  usageCount integer [default: 0, not null]
+  maxUsage integer [default: 1, not null]
+  customerName varchar
+  customerPhone varchar
+  customerEmail varchar
+  notes varchar
+  metadata json
+  soldAt timestamp [default: `now()`, not null]
+  firstUsedAt timestamp
+  lastUsedAt timestamp
+  cancelledAt timestamp
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Enum TicketStatus {
+  AVAILABLE
+  SOLD
+  USED
+  EXPIRED
+  CANCELLED
+  REFUNDED
+}
+
+Enum PaymentMethod {
+  CASH
+  CARD
+  QR_PAYMENT
+  TRANSFER
+  MIXED
+}
+
+Ref: Ticket.categoryId > TicketCategory.id
+Ref: Ticket.sellerId > User.id
+Ref: Ticket.shiftId > Shift.id
+
+Table Discount {
+  id varchar [primary key, default: `uuid()`]
+  name varchar [not null]
+  description varchar
+  code varchar [unique]
+  categoryId varchar
+  percentage decimal(5,2)
+  fixedAmount decimal(10,2)
+  isActive boolean [default: true, not null]
+  validFrom timestamp [not null]
+  validUntil timestamp [not null]
+  maxUsageCount integer
+  currentUsage integer [default: 0, not null]
+  minTicketCount integer [default: 1, not null]
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Ref: Discount.categoryId > TicketCategory.id
+
+Table Transaction {
+  id varchar [primary key, default: `uuid()`]
+  ticketId varchar [unique, not null]
+  shiftId varchar
+  type varchar [not null]
+  amount decimal(12,2) [not null]
+  paymentMethod PaymentMethod [not null]
+  receiptNumber varchar [unique]
+  fiscalData json
+  status varchar [not null]
+  errorMessage varchar
+  processedAt timestamp [default: `now()`, not null]
+}
+
+Ref: Transaction.ticketId - Ticket.id
+Ref: Transaction.shiftId > Shift.id
+
+Table Refund {
+  id varchar [primary key, default: `uuid()`]
+  ticketId varchar [unique, not null]
+  processedBy varchar [not null]
+  reason varchar [not null]
+  amount decimal(10,2) [not null]
+  commission decimal(10,2) [default: 0, not null]
+  refundedAmount decimal(10,2) [not null]
+  paymentMethod PaymentMethod [not null]
+  status varchar [not null]
+  approvedBy varchar
+  notes varchar
+  processedAt timestamp [default: `now()`, not null]
+  approvedAt timestamp
+  completedAt timestamp
+}
+
+Ref: Refund.ticketId - Ticket.id
+Ref: Refund.processedBy > User.id
+
+Table Entry {
+  id varchar [primary key, default: `uuid()`]
+  ticketId varchar
+  employeeId varchar
+  turnstileId varchar [not null]
+  userId varchar
+  type EntryType [not null]
+  method EntryMethod [not null]
+  status EntryStatus [not null]
+  faceMatchScore decimal(5,2)
+  photoUrl varchar
+  qrCodeData varchar
+  denialReason varchar
+  ipAddress varchar
+  deviceInfo varchar
+  timestamp timestamp [default: `now()`, not null]
+  processedIn integer
+}
+
+Enum EntryType {
+  ENTRANCE
+  EXIT
+  RE_ENTRANCE
+}
+
+Enum EntryMethod {
+  QR_CODE
+  FACE_ID
+  MANUAL
+  CARD
+}
+
+Enum EntryStatus {
+  SUCCESS
+  FAILED
+  DENIED
+  SUSPICIOUS
+}
+
+Ref: Entry.ticketId > Ticket.id
+Ref: Entry.userId > User.id
+Ref: Entry.turnstileId > Turnstile.id
+Ref: Entry.employeeId > Employee.id
+
+Table Shift {
+  id varchar [primary key, default: `uuid()`]
+  shiftNumber varchar [unique, not null]
+  operatorId varchar [not null]
+  status ShiftStatus [default: 'OPEN', not null]
+  openingBalance decimal(12,2) [not null]
+  closingBalance decimal(12,2)
+  expectedBalance decimal(12,2)
+  difference decimal(12,2)
+  cashSales decimal(12,2) [default: 0, not null]
+  cardSales decimal(12,2) [default: 0, not null]
+  qrSales decimal(12,2) [default: 0, not null]
+  totalSales decimal(12,2) [default: 0, not null]
+  ticketsSold integer [default: 0, not null]
+  refundsCount integer [default: 0, not null]
+  refundsAmount decimal(12,2) [default: 0, not null]
+  openedAt timestamp [default: `now()`, not null]
+  closedAt timestamp
+  reconciledAt timestamp
+  reconciledBy varchar
+  approvalNote varchar
+  notes varchar
+  metadata json
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Enum ShiftStatus {
+  OPEN
+  CLOSED
+  PENDING
+  RECONCILED
+}
+
+Ref: Shift.operatorId > User.id
+
+Table Report {
+  id varchar [primary key, default: `uuid()`]
+  type ReportType [not null]
+  name varchar [not null]
+  description varchar
+  parameters json [not null]
+  data json [not null]
+  generatedBy varchar [not null]
+  generatedAt timestamp [default: `now()`, not null]
+  fileUrl varchar
+  fileSize integer
+  format ReportFormat
+  filename varchar
+  expiresAt timestamp
+  metadata json
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Enum ReportType {
+  DAILY
+  WEEKLY
+  MONTHLY
+  YEARLY
+  CUSTOM
+  Z_REPORT
+  SHIFT
+  SALES
+  ATTENDANCE
+  ENTRY
+}
+
+Enum ReportFormat {
+  PDF
+  EXCEL
+  CSV
+  JSON
+}
+
+Ref: Report.generatedBy > User.id
+
+// RFC-007: TURNSTILE MANAGEMENT
+
+Table Turnstile {
+  id varchar [primary key, default: `uuid()`]
+  deviceId varchar [unique, not null]
+  name varchar [not null]
+  type TurnstileType [not null]
+  manufacturer varchar
+  model varchar
+  serialNumber varchar [unique]
+  ipAddress varchar [not null]
+  macAddress varchar
+  port integer [default: 4370, not null]
+  protocol varchar [default: 'TCP/IP', not null]
+  location varchar [not null]
+  building varchar
+  floor integer
+  zone varchar
+  coordinates json
+  mode OperatingMode [default: 'BI_DIRECTIONAL', not null]
+  passageTimeout integer [default: 5000, not null]
+  antiPassback boolean [default: true, not null]
+  emergencyMode boolean [default: false, not null]
+  soundEnabled boolean [default: true, not null]
+  ledEnabled boolean [default: true, not null]
+  alarmOnTailgating boolean [default: true, not null]
+  status TurnstileStatus [default: 'OFFLINE', not null]
+  currentState DeviceState [default: 'IDLE', not null]
+  lastActivity timestamp
+  lastHeartbeat timestamp
+  connectedAt timestamp
+  disconnectedAt timestamp
+  firmwareVersion varchar
+  hardwareVersion varchar
+  cpuUsage integer
+  memoryUsage integer
+  temperature decimal(5,2)
+  voltage decimal(4,1)
+  motorCycles integer [default: 0, not null]
+  totalEntries integer [default: 0, not null]
+  totalExits integer [default: 0, not null]
+  totalDenials integer [default: 0, not null]
+  totalErrors integer [default: 0, not null]
+  todayEntries integer [default: 0, not null]
+  todayExits integer [default: 0, not null]
+  todayDenials integer [default: 0, not null]
+  uptime decimal(5,2)
+  lastServiceDate timestamp
+  nextServiceDate timestamp
+  lastCalibration timestamp
+  serviceIntervalDays integer [default: 90, not null]
+  isActive boolean [default: true, not null]
+  notes varchar
+  createdBy varchar
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Enum TurnstileType {
+  TRIPOD
+  FULL_HEIGHT
+  SWING
+  SPEED_GATE
+  FLAP_BARRIER
+  OPTICAL
+}
+
+Enum OperatingMode {
+  ENTRY_ONLY
+  EXIT_ONLY
+  BI_DIRECTIONAL
+  FREE_PASSAGE
+  LOCKED
+}
+
+Enum TurnstileStatus {
+  ONLINE
+  OFFLINE
+  ERROR
+  MAINTENANCE
+  DISABLED
+}
+
+Enum DeviceState {
+  IDLE
+  SCANNING
+  VALIDATING
+  OPENING
+  OPEN
+  CLOSING
+  PASSAGE
+  DENIED
+  ERROR
+  EMERGENCY
+}
+
+Ref: Turnstile.createdBy > User.id
+
+Table TurnstileLog {
+  id varchar [primary key, default: `uuid()`]
+  turnstileId varchar [not null]
+  ticketId varchar
+  userId varchar
+  action LogAction [not null]
+  method varchar
+  status LogStatus [not null]
+  denialReason varchar
+  timestamp timestamp [default: `now()`, not null]
+  duration integer
+  direction varchar
+  metadata json
+}
+
+Enum LogAction {
+  ENTRY
+  EXIT
+  DENIED
+  MANUAL_OPEN
+  EMERGENCY_OPEN
+  RESET
+}
+
+Enum LogStatus {
+  ALLOWED
+  DENIED
+  ERROR
+  TIMEOUT
+}
+
+Ref: TurnstileLog.turnstileId > Turnstile.id [delete: cascade]
+Ref: TurnstileLog.ticketId > Ticket.id
+Ref: TurnstileLog.userId > User.id
+
+Table TurnstileEvent {
+  id varchar [primary key, default: `uuid()`]
+  turnstileId varchar [not null]
+  eventType EventType [not null]
+  severity EventSeverity [default: 'INFO', not null]
+  message varchar [not null]
+  details json
+  acknowledged boolean [default: false, not null]
+  acknowledgedBy varchar
+  acknowledgedAt timestamp
+  resolved boolean [default: false, not null]
+  resolvedBy varchar
+  resolvedAt timestamp
+  timestamp timestamp [default: `now()`, not null]
+}
+
+Enum EventType {
+  CONNECTION_LOST
+  CONNECTION_RESTORED
+  SENSOR_ERROR
+  MOTOR_ERROR
+  OBSTRUCTION_DETECTED
+  TAILGATING_DETECTED
+  FORCED_ENTRY
+  HARDWARE_FAILURE
+  FIRMWARE_UPDATE
+  CONFIGURATION_CHANGED
+  MAINTENANCE_DUE
+  TEMPERATURE_HIGH
+  POWER_ISSUE
+}
+
+Enum EventSeverity {
+  INFO
+  WARNING
+  ERROR
+  CRITICAL
+}
+
+Ref: TurnstileEvent.turnstileId > Turnstile.id [delete: cascade]
+
+Table MaintenanceRecord {
+  id varchar [primary key, default: `uuid()`]
+  turnstileId varchar [not null]
+  type MaintenanceType [not null]
+  scheduledDate timestamp
+  completedDate timestamp
+  technicianId varchar
+  technicianName varchar
+  tasks varchar[]
+  estimatedDuration integer
+  actualDuration integer
+  status MaintenanceStatus [default: 'SCHEDULED', not null]
+  notes varchar
+  findings json
+  partsReplaced json
+  totalCost decimal(10,2)
+  timestamp timestamp [default: `now()`, not null]
+}
+
+Enum MaintenanceType {
+  ROUTINE
+  PREVENTIVE
+  CORRECTIVE
+  EMERGENCY
+  CALIBRATION
+  UPGRADE
+}
+
+Enum MaintenanceStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  DEFERRED
+}
+
+Ref: MaintenanceRecord.turnstileId > Turnstile.id [delete: cascade]
+
+// RFC-011: EMPLOYEE MANAGEMENT
+
+Table Employee {
+  id varchar [primary key, default: `uuid()`]
+  employeeCode varchar [unique, not null]
+  firstName varchar [not null]
+  lastName varchar [not null]
+  middleName varchar
+  dateOfBirth timestamp [not null]
+  gender Gender [not null]
+  phone varchar [unique, not null]
+  email varchar [unique, not null]
+  address varchar
+  departmentId varchar [not null]
+  positionId varchar [not null]
+  employmentType EmploymentType [not null]
+  employmentStatus EmploymentStatus [default: 'ACTIVE', not null]
+  workScheduleId varchar [not null]
+  startDate timestamp [not null]
+  endDate timestamp
+  salary decimal(15,2)
+  hourlyRate decimal(10,2)
+  currency varchar [default: 'UZS', not null]
+  accessLevel integer [default: 1, not null]
+  faceRegistered boolean [default: false, not null]
+  faceImages varchar[]
+  faceEmbeddings json
+  lastFaceUpdate timestamp
+  passportNumber varchar
+  inn varchar [unique]
+  documents json
+  totalDaysPresent integer [default: 0, not null]
+  totalDaysLate integer [default: 0, not null]
+  totalDaysAbsent integer [default: 0, not null]
+  totalWorkHours decimal(10,2) [default: 0, not null]
+  totalOvertimeHours decimal(10,2) [default: 0, not null]
+  annualLeaveBalance integer [default: 20, not null]
+  sickLeaveBalance integer [default: 10, not null]
+  personalLeaveBalance integer [default: 3, not null]
+  userId varchar [unique, not null]
+  isActive boolean [default: true, not null]
+  notes varchar
+  createdBy varchar
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Enum Gender {
+  MALE
+  FEMALE
+}
+
+Enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  INTERN
+}
+
+Enum EmploymentStatus {
+  ACTIVE
+  ON_LEAVE
+  SUSPENDED
+  TERMINATED
+}
+
+Ref: Employee.userId > User.id
+Ref: Employee.departmentId > Department.id
+Ref: Employee.positionId > Position.id
+Ref: Employee.workScheduleId > WorkSchedule.id
+
+Table Department {
+  id varchar [primary key, default: `uuid()`]
+  code varchar [unique, not null]
+  name varchar [not null]
+  description varchar
+  parentId varchar
+  managerId varchar
+  location varchar
+  floor integer
+  annualBudget decimal(15,2)
+  isActive boolean [default: true, not null]
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Ref: Department.parentId > Department.id
+Ref: Department.managerId > Employee.id
+
+Table Position {
+  id varchar [primary key, default: `uuid()`]
+  code varchar [unique, not null]
+  title varchar [not null]
+  description varchar
+  requiredSkills varchar[]
+  requiredEducation varchar
+  experienceYears integer
+  minSalary decimal(15,2)
+  maxSalary decimal(15,2)
+  level varchar
+  isActive boolean [default: true, not null]
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Table WorkSchedule {
+  id varchar [primary key, default: `uuid()`]
+  name varchar [not null]
+  type ScheduleType [not null]
+  startTime varchar [not null]
+  endTime varchar [not null]
+  breakDuration integer [default: 60, not null]
+  workDays integer[]
+  lateGracePeriod integer [default: 5, not null]
+  earlyLeaveGracePeriod integer [default: 5, not null]
+  isFlexible boolean [default: false, not null]
+  coreHoursStart varchar
+  coreHoursEnd varchar
+  isActive boolean [default: true, not null]
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Enum ScheduleType {
+  DAY_SHIFT
+  NIGHT_SHIFT
+  ROTATING
+  FLEXIBLE
+}
+
+Table Attendance {
+  id varchar [primary key, default: `uuid()`]
+  employeeId varchar [not null]
+  date timestamp [not null]
+  checkInTime timestamp
+  checkOutTime timestamp
+  checkInMethod varchar
+  checkOutMethod varchar
+  checkInLocation varchar
+  checkOutLocation varchar
+  workHours decimal(5,2)
+  breakHours decimal(5,2)
+  overtimeHours decimal(5,2)
+  status AttendanceStatus [not null]
+  lateMinutes integer
+  earlyLeaveMinutes integer
+  isApproved boolean [default: false, not null]
+  approvedBy varchar
+  approvedAt timestamp
+  notes varchar
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Enum AttendanceStatus {
+  PRESENT
+  LATE
+  ABSENT
+  ON_LEAVE
+  HALF_DAY
+  WEEKEND
+  HOLIDAY
+}
+
+Ref: Attendance.employeeId > Employee.id
+
+Table Leave {
+  id varchar [primary key, default: `uuid()`]
+  employeeId varchar [not null]
+  leaveType LeaveType [not null]
+  startDate timestamp [not null]
+  endDate timestamp [not null]
+  totalDays integer [not null]
+  reason varchar [not null]
+  attachments varchar[]
+  emergencyContact varchar
+  status LeaveStatus [default: 'PENDING', not null]
+  currentApprover varchar
+  approvalStage varchar
+  approvalHistory json
+  approvedBy varchar
+  approvedAt timestamp
+  rejectedBy varchar
+  rejectedAt timestamp
+  rejectionReason varchar
+  requestedAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Enum LeaveType {
+  ANNUAL
+  SICK
+  PERSONAL
+  UNPAID
+  MATERNITY
+  PATERNITY
+  EMERGENCY
+  BEREAVEMENT
+  STUDY
+}
+
+Enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+Ref: Leave.employeeId > Employee.id
+
+Table ShiftAssignment {
+  id varchar [primary key, default: `uuid()`]
+  employeeId varchar [not null]
+  date timestamp [not null]
+  shiftType varchar [not null]
+  startTime timestamp [not null]
+  endTime timestamp [not null]
+  location varchar
+  department varchar
+  isActive boolean [default: true, not null]
+  isCancelled boolean [default: false, not null]
+  swapRequested boolean [default: false, not null]
+  swapWithEmployeeId varchar
+  createdBy varchar
+  createdAt timestamp [default: `now()`, not null]
+  updatedAt timestamp [not null]
+}
+
+Ref: ShiftAssignment.employeeId > Employee.id

@@ -1,0 +1,1247 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// RFC-001: AUTHENTICATION & USER MANAGEMENT
+// Foydalanuvchilar autentifikatsiyasi va boshqaruvi
+// ============================================================================
+
+/// Tizim foydalanuvchilari - operatorlar, adminlar, texniklar
+model User {
+  id           String     @id @default(uuid()) // Foydalanuvchi unikal ID (UUID format)
+  username     String     @unique // Login uchun foydalaniladigan username (unikal)
+  passwordHash String // Bcrypt bilan hashlangan parol
+  role         UserRole // Foydalanuvchi roli (ADMIN, OPERATOR, va h.k.)
+  status       UserStatus @default(PENDING) // Hisob holati (ACTIVE, BLOCKED, va h.k.)
+
+  // Shaxsiy ma'lumotlar
+  firstName  String // Ism
+  lastName   String // Familiya
+  middleName String? // Otasining ismi (ixtiyoriy)
+  phone      String? // Telefon raqam (ixtiyoriy)
+  avatar     String? // Profil rasmi URL (ixtiyoriy)
+
+  // Xavfsizlik maydonlari
+  failedLoginCount Int       @default(0) // Necha marta noto'g'ri parol kiritilgan (brute force himoyasi)
+  lockedUntil      DateTime? // Hisob qachongacha bloklangan (5 marta xato kiritilganda)
+  lastLogin        DateTime? // Oxirgi muvaffaqiyatli login vaqti
+  lastLoginIp      String? // Oxirgi login qilingan IP manzil
+
+  // Audit maydonlari
+  createdAt DateTime @default(now()) // Foydalanuvchi yaratilgan sana
+  updatedAt DateTime @updatedAt // Oxirgi yangilanish sanasi
+  createdBy String? // Kim tomonidan yaratilgan (admin ID)
+
+  // Munosabatlar (Relations)
+  sessions      Session[] // Foydalanuvchining barcha sessiyalari
+  auditLogs     AuditLog[] // Foydalanuvchi harakatlari tarixi
+  shifts        Shift[]        @relation("ShiftOperator") // Operator smenalari
+  reports       Report[] // Yaratgan hisobotlari
+  turnstiles    Turnstile[] // Yaratgan turniketlar
+  tickets       Ticket[]       @relation("TicketSeller") // Sotgan biletlar
+  refunds       Refund[]       @relation("RefundProcessor") // Qaytargan biletlar
+  entries       Entry[]        @relation("ManualEntry") // Qo'lda kiritgan entry'lar
+  turnstileLogs TurnstileLog[] // Turniket loglari
+  employee      Employee? // Xodim profili (agar mavjud bo'lsa)
+
+  // Indexlar (tezkor qidiruv uchun)
+  @@index([username]) // Username bo'yicha qidiruv
+  @@index([role]) // Rol bo'yicha filter
+  @@index([status]) // Status bo'yicha filter
+  @@map("users") // Database'da jadval nomi
+}
+
+/// Foydalanuvchi rollari
+enum UserRole {
+  ADMIN // Administrator - to'liq huquqlar
+  OPERATOR // Operator - bilet sotish va kassa
+  TECHNICAL // Texnik - turniket va qurilmalar
+  ACCOUNTANT // Buxgalter - moliyaviy hisobotlar
+  HR // HR - xodimlar boshqaruvi
+}
+
+/// Foydalanuvchi holati
+enum UserStatus {
+  ACTIVE // Faol foydalanuvchi - tizimga kirishi mumkin
+  INACTIVE // Vaqtincha faol emas - tizimga kira olmaydi
+  BLOCKED // Bloklangan - admin tomonidan bloklangan
+  PENDING // Tasdiqlanmagan - hali faollashtirilmagan
+}
+
+/// Foydalanuvchi sessiyalari - login qilganda yaratiladi
+model Session {
+  id           String  @id @default(uuid()) // Session unikal ID
+  userId       String // Qaysi foydalanuvchiga tegishli
+  token        String  @unique // JWT access token (unikal)
+  refreshToken String? @unique // JWT refresh token (ixtiyoriy, unikal)
+
+  // Qurilma ma'lumotlari
+  ipAddress  String // Login qilingan IP manzil
+  userAgent  String // Brauzer va OS ma'lumoti
+  deviceInfo String? // Qo'shimcha qurilma ma'lumoti (ixtiyoriy)
+
+  // Session vaqt ma'lumotlari
+  expiresAt    DateTime // Session qachon tugaydi
+  lastActivity DateTime @default(now()) // Oxirgi faollik vaqti (har request'da yangilanadi)
+  isActive     Boolean  @default(true) // Session faolmi (logout qilganda false bo'ladi)
+
+  createdAt DateTime @default(now()) // Session yaratilgan vaqt
+
+  // Munosabatlar
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade) // Foydalanuvchi o'chirilsa session ham o'chadi
+
+  // Indexlar
+  @@index([userId]) // User bo'yicha qidiruv
+  @@index([token]) // Token bo'yicha tezkor qidiruv
+  @@index([expiresAt]) // Eskirgan sessionlarni topish
+  @@index([isActive]) // Faol sessionlarni filter qilish
+  @@map("sessions")
+}
+
+/// Audit log - barcha muhim harakatlar tarixi
+model AuditLog {
+  id     String  @id @default(uuid()) // Audit yozuv ID
+  userId String? // Qaysi foydalanuvchi harakat qilgan (NULL bo'lishi mumkin - tizim harakatlari uchun)
+  action String // Harakat turi (USER_LOGIN, TICKET_SOLD, va h.k.)
+  module String // Modul nomi (AUTH, TICKETING, ENTRY, va h.k.)
+
+  // O'zgarish ma'lumotlari
+  entityType String? // Qaysi ob'ekt o'zgargan (User, Ticket, va h.k.)
+  entityId   String? // O'zgargan ob'ekt ID
+  oldValue   Json? // O'zgarishdan oldingi qiymat (JSON format)
+  newValue   Json? // O'zgarishdan keyingi qiymat (JSON format)
+
+  // Qurilma ma'lumotlari
+  ipAddress String // Harakat qilingan IP manzil
+  userAgent String? // Brauzer/qurilma ma'lumoti
+
+  // Natija
+  status       String // Harakat natijasi (SUCCESS, FAILED)
+  errorMessage String? // Agar xato bo'lsa, xato xabari
+
+  createdAt DateTime @default(now()) // Yozuv yaratilgan vaqt
+
+  // Munosabatlar
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull) // User o'chirilsa NULL bo'ladi
+
+  // Indexlar
+  @@index([userId]) // User bo'yicha qidiruv
+  @@index([action]) // Harakat turi bo'yicha filter
+  @@index([module]) // Modul bo'yicha filter
+  @@index([createdAt]) // Sana bo'yicha qidiruv
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// RFC-002: TICKET SALES & MANAGEMENT
+// Bilet sotish va boshqaruv tizimi
+// ============================================================================
+
+/// Bilet kategoriyalari - turli xil bilet turlari
+model TicketCategory {
+  id          String  @id @default(uuid()) // Kategoriya unikal ID
+  name        String // Kategoriya nomi (asosiy)
+  nameUz      String? // O'zbekcha nomi (ixtiyoriy)
+  nameRu      String? // Ruscha nomi (ixtiyoriy)
+  nameEn      String? // Inglizcha nomi (ixtiyoriy)
+  description String? // Kategoriya tavsifi (ixtiyoriy)
+
+  // Narx va tur
+  type      TicketType // Bilet turi (SINGLE, VIP, CHILD, va h.k.)
+  basePrice Decimal    @db.Decimal(10, 2) // Asosiy narx (so'm, 2 kasr raqam)
+  currency  String     @default("UZS") // Valyuta (standart UZS)
+
+  // Amal qilish muddati
+  validityDays  Int @default(1) // Necha kun amal qiladi (standart 1 kun)
+  maxUsageCount Int @default(1) // Nechi marta ishlatish mumkin (standart 1 marta)
+
+  // UI sozlamalari
+  isActive  Boolean @default(true) // Kategoriya faolmi (sotishda ko'rsatiladi)
+  color     String? // UI uchun rang (masalan: "#FF5733")
+  icon      String? // UI uchun ikon nomi (ixtiyoriy)
+  sortOrder Int     @default(0) // Tartiblash ketma-ketligi (kichikdan kattaga)
+
+  // Audit
+  createdAt DateTime @default(now()) // Yaratilgan sana
+  updatedAt DateTime @updatedAt // Oxirgi yangilanish
+
+  // Munosabatlar
+  tickets   Ticket[] // Ushbu kategoriyaga tegishli biletlar
+  discounts Discount[] // Ushbu kategoriya uchun chegirmalar
+
+  @@map("ticket_categories")
+}
+
+/// Bilet turlari
+enum TicketType {
+  SINGLE // Yakka bilet - 1 odam uchun
+  GROUP // Guruh bilet - bir necha odam uchun
+  VIP // VIP bilet - maxsus hudud uchun
+  STUDENT // Talabalar uchun imtiyozli bilet
+  CHILD // Bolalar uchun bilet
+  SENIOR // Pensiya yoshidagilar uchun bilet
+  SEASON // Mavsum abonement - ko'p marta kirish
+  EVENT // Maxsus tadbir bileti (konsert, festival)
+}
+
+/// Biletlar - sotilgan har bir bilet
+model Ticket {
+  id           String  @id @default(uuid()) // Bilet unikal ID
+  ticketNumber String  @unique // Bilet raqami (TKT-20251120-00001)
+  qrCode       String  @unique // QR kod shifrlangan ma'lumot (unikal)
+  categoryId   String // Qaysi kategoriyaga tegishli
+  sellerId     String // Qaysi operator sotgan
+  shiftId      String? // Qaysi smenada sotilgan (ixtiyoriy)
+
+  // Narx ma'lumotlari
+  price         Decimal       @db.Decimal(10, 2) // Asosiy narx
+  discount      Decimal       @default(0) @db.Decimal(10, 2) // Chegirma summasi
+  finalPrice    Decimal       @db.Decimal(10, 2) // Yakuniy narx (price - discount)
+  paymentMethod PaymentMethod // To'lov usuli (CASH, CARD, va h.k.)
+
+  // Bilet holati va amal qilish
+  status     TicketStatus @default(SOLD) // Bilet holati (SOLD, USED, EXPIRED, va h.k.)
+  validFrom  DateTime // Qachondan amal qiladi
+  validUntil DateTime // Qachongacha amal qiladi
+  usageCount Int          @default(0) // Necha marta ishlatilgan
+  maxUsage   Int          @default(1) // Maksimal ishlatish soni
+
+  // Xaridor ma'lumotlari (ixtiyoriy)
+  customerName  String? // Xaridor F.I.O
+  customerPhone String? // Telefon raqam
+  customerEmail String? // Email
+
+  // Qo'shimcha
+  notes    String? // Izoh (ixtiyoriy)
+  metadata Json? // Qo'shimcha JSON ma'lumotlar
+
+  // Vaqt ma'lumotlari
+  soldAt      DateTime  @default(now()) // Sotilgan vaqt
+  firstUsedAt DateTime? // Birinchi foydalanish vaqti
+  lastUsedAt  DateTime? // Oxirgi foydalanish vaqti
+  cancelledAt DateTime? // Bekor qilingan vaqt
+
+  createdAt DateTime @default(now()) // Yaratilgan sana
+  updatedAt DateTime @updatedAt // Oxirgi yangilanish
+
+  // Munosabatlar
+  category      TicketCategory @relation(fields: [categoryId], references: [id]) // Bilet kategoriyasi
+  seller        User           @relation("TicketSeller", fields: [sellerId], references: [id]) // Sotgan operator
+  shift         Shift?         @relation(fields: [shiftId], references: [id]) // Smena
+  transaction   Transaction? // To'lov tranzaksiyasi
+  refund        Refund? // Qaytarish ma'lumoti
+  entries       Entry[] // Kirish tarixi
+  turnstileLogs TurnstileLog[] // Turniket loglari
+
+  // Indexlar
+  @@index([categoryId]) // Kategoriya bo'yicha qidiruv
+  @@index([sellerId]) // Operator bo'yicha qidiruv
+  @@index([shiftId]) // Smena bo'yicha qidiruv
+  @@index([status]) // Status bo'yicha filter
+  @@index([soldAt]) // Sana bo'yicha qidiruv
+  @@map("tickets")
+}
+
+/// Bilet holatlari
+enum TicketStatus {
+  AVAILABLE // Mavjud - hali sotilmagan
+  SOLD // Sotilgan - to'lov qilingan
+  USED // Foydalanilgan - turniketdan o'tilgan
+  EXPIRED // Muddati tugagan - validUntil o'tgan
+  CANCELLED // Bekor qilingan - admin tomonidan
+  REFUNDED // Qaytarilgan - pul qaytarilgan
+}
+
+/// To'lov usullari
+enum PaymentMethod {
+  CASH // Naqd pul
+  CARD // Plastik karta (terminal orqali)
+  QR_PAYMENT // QR to'lov (Click, Payme)
+  TRANSFER // Bank o'tkazmasi
+  MIXED // Aralash to'lov (naqd + karta)
+}
+
+/// Chegirmalar - promokodlar va maxsus takliflar
+model Discount {
+  id          String  @id @default(uuid()) // Chegirma ID
+  name        String // Chegirma nomi
+  description String? // Tavsif (ixtiyoriy)
+  code        String? @unique // Promokod (ixtiyoriy, unikal)
+
+  categoryId String? // Faqat ma'lum kategoriya uchun (NULL = barcha kategoriyalar)
+
+  // Chegirma miqdori (faqat bittasi bo'lishi kerak)
+  percentage  Decimal? @db.Decimal(5, 2) // Foiz chegirma (masalan: 20.50%)
+  fixedAmount Decimal? @db.Decimal(10, 2) // Summaviy chegirma (masalan: 10000 so'm)
+
+  // Amal qilish
+  isActive   Boolean  @default(true) // Chegirma faolmi
+  validFrom  DateTime // Qachondan amal qiladi
+  validUntil DateTime // Qachongacha amal qiladi
+
+  // Cheklovlar
+  maxUsageCount  Int? // Maksimal ishlatish soni (NULL = cheksiz)
+  currentUsage   Int  @default(0) // Hozirgi ishlatilish soni
+  minTicketCount Int  @default(1) // Kamida nechta biletga taalluqli
+
+  createdAt DateTime @default(now()) // Yaratilgan sana
+  updatedAt DateTime @updatedAt // Oxirgi yangilanish
+
+  // Munosabatlar
+  category TicketCategory? @relation(fields: [categoryId], references: [id]) // Kategoriya (ixtiyoriy)
+
+  @@map("discounts")
+}
+
+/// To'lov tranzaksiyalari
+model Transaction {
+  id       String  @id @default(uuid()) // Tranzaksiya ID
+  ticketId String  @unique // Qaysi biletga tegishli (har biletda bitta tranzaksiya)
+  shiftId  String? // Qaysi smenada (ixtiyoriy)
+
+  // Tranzaksiya ma'lumotlari
+  type          String // Turi: SALE (sotish), REFUND (qaytarish), VOID (bekor qilish)
+  amount        Decimal       @db.Decimal(12, 2) // Summa
+  paymentMethod PaymentMethod // To'lov usuli
+
+  // Fiskal ma'lumotlar
+  receiptNumber String? @unique // Fiskal chek raqami (ixtiyoriy, unikal)
+  fiscalData    Json? // Fiskal qurilma javobi (JSON)
+
+  // Holat
+  status       String // SUCCESS, PENDING, FAILED, CANCELLED
+  errorMessage String? // Xato xabari (agar FAILED bo'lsa)
+
+  processedAt DateTime @default(now()) // Tranzaksiya vaqti
+
+  // Munosabatlar
+  ticket Ticket @relation(fields: [ticketId], references: [id]) // Bilet
+  shift  Shift? @relation(fields: [shiftId], references: [id]) // Smena
+
+  // Indexlar
+  @@index([status]) // Status bo'yicha filter
+  @@index([processedAt]) // Sana bo'yicha qidiruv
+  @@index([type]) // Tur bo'yicha filter
+  @@index([receiptNumber]) // Chek raqami bo'yicha qidiruv
+  @@map("transactions")
+}
+
+/// Qaytarishlar - bilet qaytarish jarayoni
+model Refund {
+  id          String @id @default(uuid()) // Qaytarish ID
+  ticketId    String @unique // Qaysi bilet qaytarilgan (har biletda bitta refund)
+  processedBy String // Qaysi operator qaytargan
+
+  // Qaytarish ma'lumotlari
+  reason         String // Qaytarish sababi
+  amount         Decimal       @db.Decimal(10, 2) // Asosiy summa
+  commission     Decimal       @default(0) @db.Decimal(10, 2) // Komissiya (agar olinsa)
+  refundedAmount Decimal       @db.Decimal(10, 2) // Real qaytarilgan summa (amount - commission)
+  paymentMethod  PaymentMethod // Qaytarish usuli
+
+  // Holat va tasdiqlash
+  status     String // PENDING, APPROVED, REJECTED, COMPLETED
+  approvedBy String? // Kim tasdiqlagan (admin ID, ixtiyoriy)
+  notes      String? // Qo'shimcha izoh
+
+  // Vaqt ma'lumotlari
+  processedAt DateTime  @default(now()) // Qaytarish boshlangan vaqt
+  approvedAt  DateTime? // Tasdiqlangan vaqt
+  completedAt DateTime? // Yakunlangan vaqt
+
+  // Munosabatlar
+  ticket    Ticket @relation(fields: [ticketId], references: [id]) // Bilet
+  processor User   @relation("RefundProcessor", fields: [processedBy], references: [id]) // Operator
+
+  // Indexlar
+  @@index([status]) // Status bo'yicha filter
+  @@index([processedAt]) // Sana bo'yicha qidiruv
+  @@map("refunds")
+}
+
+// ============================================================================
+// RFC-003: ENTRY CONTROL & ACCESS MANAGEMENT
+// Kirish nazorati va ruxsat boshqaruvi
+// ============================================================================
+
+/// Kirish yozuvlari - har bir kirish/chiqish
+model Entry {
+  id          String  @id @default(uuid()) // Entry unikal ID
+  ticketId    String? // Bilet orqali kirish (ixtiyoriy)
+  employeeId  String? // Xodim orqali kirish (FaceID, ixtiyoriy)
+  turnstileId String // Qaysi turniket orqali
+  userId      String? // Qo'lda kiritilgan entry uchun operator ID
+
+  // Kirish ma'lumotlari
+  type   EntryType // Kirish turi (ENTRANCE, EXIT, RE_ENTRANCE)
+  method EntryMethod // Identifikatsiya usuli (QR_CODE, FACE_ID, MANUAL, CARD)
+  status EntryStatus // Natija (SUCCESS, FAILED, DENIED, SUSPICIOUS)
+
+  // FaceID uchun
+  faceMatchScore Decimal? @db.Decimal(5, 2) // Yuz o'xshashlik foizi (masalan: 98.50%)
+  photoUrl       String? // Surat URL (xavfsiz saqlash uchun)
+
+  // QR uchun
+  qrCodeData String? // Dekodlangan QR ma'lumot
+
+  // Rad etilgan holatlar uchun
+  denialReason String? // Rad etilish sababi (TICKET_EXPIRED, INVALID, va h.k.)
+
+  // Qurilma ma'lumotlari
+  ipAddress  String? // Qurilma IP manzili
+  deviceInfo String? // Qurilma modeli/OS
+
+  // Vaqt va performance
+  timestamp   DateTime @default(now()) // Kirish vaqti
+  processedIn Int? // Tasdiqlash qancha vaqt olgan (millisekund)
+
+  // Munosabatlar
+  ticket    Ticket?   @relation(fields: [ticketId], references: [id]) // Bilet (ixtiyoriy)
+  employee  Employee? @relation(fields: [employeeId], references: [id]) // Xodim (ixtiyoriy)
+  turnstile Turnstile @relation(fields: [turnstileId], references: [id]) // Turniket
+  user      User?     @relation("ManualEntry", fields: [userId], references: [id]) // Operator (qo'lda kirish uchun)
+
+  // Indexlar
+  @@index([ticketId]) // Bilet bo'yicha qidiruv
+  @@index([employeeId]) // Xodim bo'yicha qidiruv
+  @@index([turnstileId]) // Turniket bo'yicha qidiruv
+  @@index([status]) // Status bo'yicha filter
+  @@index([timestamp]) // Sana bo'yicha qidiruv
+  @@index([method]) // Usul bo'yicha filter
+  @@index([type]) // Tur bo'yicha filter
+  @@map("entries")
+}
+
+/// Kirish turlari
+enum EntryType {
+  ENTRANCE // Kirish
+  EXIT // Chiqish
+  RE_ENTRANCE // Takroriy kirish
+}
+
+/// Identifikatsiya usullari
+enum EntryMethod {
+  QR_CODE // QR kod skanerlash
+  FACE_ID // Yuz tanish (xodimlar uchun)
+  MANUAL // Qo'lda kiritish (operator tomonidan)
+  CARD // RFID karta
+}
+
+/// Kirish holatlari
+enum EntryStatus {
+  SUCCESS // Muvaffaqiyatli - ruxsat berildi
+  FAILED // Muvaffaqiyatsiz - texnik xato
+  DENIED // Rad etildi - ruxsat yo'q
+  SUSPICIOUS // Shubhali - tekshirish kerak
+}
+
+// ============================================================================
+// RFC-004: CASH OPERATIONS & SHIFT MANAGEMENT
+// Kassa operatsiyalari va smena boshqaruvi
+// ============================================================================
+
+/// Smenalar - operator ish vaqti va kassa balansi
+model Shift {
+  id          String @id @default(uuid()) // Smena unikal ID
+  shiftNumber String @unique // Smena raqami (SFT-20251120-001, unikal)
+  operatorId  String // Qaysi operator smenani ochgan
+
+  status ShiftStatus @default(OPEN) // Smena holati (OPEN, CLOSED, PENDING, RECONCILED)
+
+  // Balans ma'lumotlari
+  openingBalance  Decimal  @db.Decimal(12, 2) // Smena ochish paytidagi naqd pul
+  closingBalance  Decimal? @db.Decimal(12, 2) // Smena yopish paytidagi naqd pul
+  expectedBalance Decimal? @db.Decimal(12, 2) // Kutilayotgan balans (hisoblangan)
+  difference      Decimal? @db.Decimal(12, 2) // Farq (closing - expected, + ortiq, - kam)
+
+  // Sotuvlar statistikasi (to'lov usuli bo'yicha)
+  cashSales  Decimal @default(0) @db.Decimal(12, 2) // Naqd pul orqali sotuvlar
+  cardSales  Decimal @default(0) @db.Decimal(12, 2) // Karta orqali sotuvlar
+  qrSales    Decimal @default(0) @db.Decimal(12, 2) // QR to'lov orqali sotuvlar
+  totalSales Decimal @default(0) @db.Decimal(12, 2) // Jami sotuvlar
+
+  // Bilet statistikasi
+  ticketsSold Int @default(0) // Sotilgan biletlar soni
+
+  // Qaytarish statistikasi
+  refundsCount  Int     @default(0) // Qaytarilgan biletlar soni
+  refundsAmount Decimal @default(0) @db.Decimal(12, 2) // Qaytarilgan summa
+
+  // Vaqt ma'lumotlari
+  openedAt DateTime  @default(now()) // Smena ochilgan vaqt
+  closedAt DateTime? // Smena yopilgan vaqt (NULL agar ochiq)
+
+  // Tasdiqlash (katta farq bo'lganda admin tasdiqlashi kerak)
+  reconciledAt DateTime? // Qachon tasdiqlangan
+  reconciledBy String? // Kim tasdiqlagan (admin ID)
+  approvalNote String? // Tasdiqlash izohi
+
+  // Qo'shimcha
+  notes    String? // Operator izohlari
+  metadata Json? // Qo'shimcha JSON ma'lumotlar (masalan: kupyura breakdown)
+
+  createdAt DateTime @default(now()) // Yaratilgan sana
+  updatedAt DateTime @updatedAt // Oxirgi yangilanish
+
+  // Munosabatlar
+  operator     User          @relation("ShiftOperator", fields: [operatorId], references: [id]) // Operator
+  tickets      Ticket[] // Ushbu smenada sotilgan biletlar
+  transactions Transaction[] // Ushbu smenadagi tranzaksiyalar
+
+  // Indexlar
+  @@index([operatorId]) // Operator bo'yicha qidiruv
+  @@index([status]) // Status bo'yicha filter
+  @@index([openedAt]) // Sana bo'yicha qidiruv
+  @@index([shiftNumber]) // Smena raqami bo'yicha qidiruv
+  @@index([operatorId, status]) // Operator va status kombinatsiyasi
+  @@map("shifts")
+}
+
+/// Smena holatlari
+enum ShiftStatus {
+  OPEN // Ochiq - operator ishlayapti
+  CLOSED // Yopilgan - smena yakunlangan
+  PENDING // Kutilmoqda - admin tasdiqini kutmoqda (katta farq bo'lganda)
+  RECONCILED // Tasdiqlangan - admin tasdiqlagan
+}
+
+/// Hisobotlar - yaratilgan va saqlangan hisobotlar
+model Report {
+  id          String     @id @default(uuid()) // Hisobot ID
+  type        ReportType // Hisobot turi (DAILY, WEEKLY, MONTHLY, va h.k.)
+  name        String // Hisobot nomi
+  description String? // Qisqacha tavsif
+
+  // Hisobot ma'lumotlari
+  parameters Json // Filter va parametrlar (JSON: {startDate, endDate, groupBy, etc})
+  data       Json // Hisobot natijalari va statistika (JSON)
+
+  // Kim va qachon yaratgan
+  generatedBy String // Foydalanuvchi ID
+  generatedAt DateTime @default(now()) // Yaratilgan vaqt
+
+  // Fayl ma'lumotlari (agar file sifatida saqlangan bo'lsa)
+  fileUrl  String? // Fayl saqlangan URL (cloud storage)
+  fileSize Int? // Fayl hajmi (bytes)
+  format   ReportFormat? // Fayl formati (PDF, EXCEL, CSV)
+  filename String? // Fayl nomi
+
+  // Expiration (vaqtinchalik hisobotlar uchun)
+  expiresAt DateTime? // Fayl o'chirilish vaqti (masalan: 7 kundan keyin)
+
+  metadata Json? // Qo'shimcha ma'lumotlar
+
+  createdAt DateTime @default(now()) // Yaratilgan sana
+  updatedAt DateTime @updatedAt // Oxirgi yangilanish
+
+  // Munosabatlar
+  generator User @relation(fields: [generatedBy], references: [id]) // Yaratuvchi
+
+  // Indexlar
+  @@index([type]) // Hisobot turi bo'yicha
+  @@index([generatedAt]) // Sana bo'yicha
+  @@index([generatedBy]) // Yaratuvchi bo'yicha
+  @@index([type, generatedAt]) // Turi va sana kombinatsiyasi
+  @@map("reports")
+}
+
+/// Hisobot turlari
+enum ReportType {
+  DAILY // Kunlik hisobot
+  WEEKLY // Haftalik hisobot
+  MONTHLY // Oylik hisobot
+  YEARLY // Yillik hisobot
+  CUSTOM // Maxsus hisobot (custom date range)
+  Z_REPORT // Z-hisobot (smena hisoboti)
+  SHIFT // Smena hisoboti
+  SALES // Sotuvlar hisoboti
+  ATTENDANCE // Davomat hisoboti
+  ENTRY // Kirish statistikasi
+}
+
+/// Hisobot formatlari
+enum ReportFormat {
+  PDF // PDF fayl
+  EXCEL // Excel (XLSX) fayl
+  CSV // CSV fayl
+  JSON // JSON format (API response)
+}
+
+// ============================================================================
+// RFC-007: TURNSTILE MANAGEMENT
+// Turniketlar boshqaruvi
+// ============================================================================
+
+model Turnstile {
+  id String @id @default(uuid())
+
+  // Basic Info
+  deviceId     String        @unique // TURNSTILE-001
+  name         String        @db.VarChar(100)
+  type         TurnstileType // TRIPOD, FULL_HEIGHT, SWING, SPEED_GATE
+  manufacturer String?       @db.VarChar(50)
+  model        String?       @db.VarChar(50)
+  serialNumber String?       @unique @db.VarChar(100)
+
+  // Network Configuration
+  ipAddress  String  @db.VarChar(15) // 192.168.1.101
+  macAddress String? @db.VarChar(17) // 00:1B:44:11:3A:B7
+  port       Int     @default(4370)
+  protocol   String  @default("TCP/IP") // TCP/IP, RS485, Wiegand
+
+  // Location
+  location    String  @db.VarChar(100) // Asosiy kirish
+  building    String? @db.VarChar(50)
+  floor       Int?
+  zone        String? @db.VarChar(50)
+  coordinates Json? // {lat, lng}
+
+  // Operating Configuration
+  mode              OperatingMode @default(BI_DIRECTIONAL)
+  passageTimeout    Int           @default(5000) // milliseconds
+  antiPassback      Boolean       @default(true)
+  emergencyMode     Boolean       @default(false)
+  soundEnabled      Boolean       @default(true)
+  ledEnabled        Boolean       @default(true)
+  alarmOnTailgating Boolean       @default(true)
+
+  // Status
+  status         TurnstileStatus @default(OFFLINE)
+  currentState   DeviceState     @default(IDLE)
+  lastActivity   DateTime?
+  lastHeartbeat  DateTime?
+  connectedAt    DateTime?
+  disconnectedAt DateTime?
+
+  // Hardware Info
+  firmwareVersion String?  @db.VarChar(20)
+  hardwareVersion String?  @db.VarChar(20)
+  cpuUsage        Int? // Percentage
+  memoryUsage     Int? // Percentage
+  temperature     Decimal? @db.Decimal(5, 2) // Celsius
+  voltage         Decimal? @db.Decimal(4, 1) // Volts
+  motorCycles     Int      @default(0)
+
+  // Statistics
+  totalEntries Int      @default(0)
+  totalExits   Int      @default(0)
+  totalDenials Int      @default(0)
+  totalErrors  Int      @default(0)
+  todayEntries Int      @default(0)
+  todayExits   Int      @default(0)
+  todayDenials Int      @default(0)
+  uptime       Decimal? @db.Decimal(5, 2) // Percentage
+
+  // Maintenance
+  lastServiceDate     DateTime?
+  nextServiceDate     DateTime?
+  lastCalibration     DateTime?
+  serviceIntervalDays Int       @default(90)
+
+  // Metadata
+  isActive  Boolean  @default(true)
+  notes     String?  @db.Text
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  creator     User?               @relation(fields: [createdBy], references: [id])
+  logs        TurnstileLog[]
+  events      TurnstileEvent[]
+  maintenance MaintenanceRecord[]
+  entries     Entry[]
+
+  @@index([deviceId])
+  @@index([ipAddress])
+  @@index([status])
+  @@index([lastHeartbeat])
+  @@map("turnstiles")
+}
+
+enum TurnstileType {
+  TRIPOD // 3-arm rotating
+  FULL_HEIGHT // 4-arm full-height
+  SWING // Glass panel swing gate
+  SPEED_GATE // Fast barrier
+  FLAP_BARRIER // Flap barrier
+  OPTICAL // Optical turnstile
+}
+
+enum OperatingMode {
+  ENTRY_ONLY // Only allow entry
+  EXIT_ONLY // Only allow exit
+  BI_DIRECTIONAL // Both entry and exit
+  FREE_PASSAGE // Emergency - always open
+  LOCKED // Maintenance - always locked
+}
+
+enum TurnstileStatus {
+  ONLINE // Connected and working
+  OFFLINE // Not connected
+  ERROR // Connected but has errors
+  MAINTENANCE // In maintenance mode
+  DISABLED // Administratively disabled
+}
+
+enum DeviceState {
+  IDLE // Ready, waiting
+  SCANNING // Reading QR/Card
+  VALIDATING // Checking access
+  OPENING // Gate opening
+  OPEN // Gate fully open
+  CLOSING // Gate closing
+  PASSAGE // Person passing through
+  DENIED // Access denied
+  ERROR // Error state
+  EMERGENCY // Emergency mode
+}
+
+model TurnstileLog {
+  id String @id @default(uuid())
+
+  // Reference
+  turnstileId String
+  ticketId    String?
+  userId      String? // For FaceID/RFID
+
+  // Event Details
+  action LogAction // ENTRY, EXIT, DENIED
+  method String? // QR_CODE, FACE_ID, RFID, MANUAL
+  status LogStatus // ALLOWED, DENIED, ERROR
+
+  // Denial Info (if denied)
+  denialReason String? // TICKET_EXPIRED, INVALID, ALREADY_USED, etc.
+
+  // Timing
+  timestamp DateTime @default(now())
+  duration  Int? // milliseconds (passage duration)
+
+  // Additional Data
+  direction String? // ENTRY, EXIT
+  metadata  Json? // Additional context
+
+  // Relations
+  turnstile Turnstile @relation(fields: [turnstileId], references: [id], onDelete: Cascade)
+  ticket    Ticket?   @relation(fields: [ticketId], references: [id])
+  user      User?     @relation(fields: [userId], references: [id])
+
+  @@index([turnstileId])
+  @@index([ticketId])
+  @@index([timestamp])
+  @@index([action, status])
+  @@map("turnstile_logs")
+}
+
+enum LogAction {
+  ENTRY
+  EXIT
+  DENIED
+  MANUAL_OPEN
+  EMERGENCY_OPEN
+  RESET
+}
+
+enum LogStatus {
+  ALLOWED
+  DENIED
+  ERROR
+  TIMEOUT
+}
+
+model TurnstileEvent {
+  id String @id @default(uuid())
+
+  turnstileId String
+  eventType   EventType
+  severity    EventSeverity @default(INFO)
+
+  message String @db.Text
+  details Json?
+
+  // Status
+  acknowledged   Boolean   @default(false)
+  acknowledgedBy String?
+  acknowledgedAt DateTime?
+
+  resolved   Boolean   @default(false)
+  resolvedBy String?
+  resolvedAt DateTime?
+
+  timestamp DateTime @default(now())
+
+  // Relations
+  turnstile Turnstile @relation(fields: [turnstileId], references: [id], onDelete: Cascade)
+
+  @@index([turnstileId])
+  @@index([eventType])
+  @@index([severity])
+  @@index([timestamp])
+  @@map("turnstile_events")
+}
+
+enum EventType {
+  CONNECTION_LOST
+  CONNECTION_RESTORED
+  SENSOR_ERROR
+  MOTOR_ERROR
+  OBSTRUCTION_DETECTED
+  TAILGATING_DETECTED
+  FORCED_ENTRY
+  HARDWARE_FAILURE
+  FIRMWARE_UPDATE
+  CONFIGURATION_CHANGED
+  MAINTENANCE_DUE
+  TEMPERATURE_HIGH
+  POWER_ISSUE
+}
+
+enum EventSeverity {
+  INFO
+  WARNING
+  ERROR
+  CRITICAL
+}
+
+model MaintenanceRecord {
+  id String @id @default(uuid())
+
+  turnstileId String
+  type        MaintenanceType
+
+  // Schedule
+  scheduledDate DateTime?
+  completedDate DateTime?
+
+  // Technician
+  technicianId   String?
+  technicianName String? @db.VarChar(100)
+
+  // Tasks
+  tasks             String[] // Array of task descriptions
+  estimatedDuration Int? // minutes
+  actualDuration    Int? // minutes
+
+  // Results
+  status   MaintenanceStatus @default(SCHEDULED)
+  notes    String?           @db.Text
+  findings Json? // Detailed findings
+
+  // Parts
+  partsReplaced Json? // {partName, quantity, cost}
+  totalCost     Decimal? @db.Decimal(10, 2)
+
+  timestamp DateTime @default(now())
+
+  // Relations
+  turnstile Turnstile @relation(fields: [turnstileId], references: [id], onDelete: Cascade)
+
+  @@index([turnstileId])
+  @@index([scheduledDate])
+  @@index([status])
+  @@map("maintenance_records")
+}
+
+enum MaintenanceType {
+  ROUTINE // Regular scheduled maintenance
+  PREVENTIVE // Based on usage/condition
+  CORRECTIVE // Fix identified issue
+  EMERGENCY // Urgent repair
+  CALIBRATION // Sensor/motor calibration
+  UPGRADE // Hardware/firmware upgrade
+}
+
+enum MaintenanceStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  DEFERRED
+}
+
+// ============================================================================
+// RFC-011: EMPLOYEE MANAGEMENT
+// Xodimlar boshqaruvi
+// ============================================================================
+
+model Employee {
+  id String @id @default(uuid())
+
+  // Personal Information
+  employeeCode String   @unique // EMP001
+  firstName    String   @db.VarChar(50)
+  lastName     String   @db.VarChar(50)
+  middleName   String?  @db.VarChar(50)
+  dateOfBirth  DateTime @db.Date
+  gender       Gender
+  phone        String   @unique @db.VarChar(20)
+  email        String   @unique @db.VarChar(100)
+  address      String?  @db.Text
+
+  // Employment Information
+  departmentId     String
+  positionId       String
+  employmentType   EmploymentType
+  employmentStatus EmploymentStatus @default(ACTIVE)
+
+  // Work Schedule
+  workScheduleId String
+  startDate      DateTime  @db.Date // Employment start date
+  endDate        DateTime? @db.Date // For contracts
+
+  // Compensation
+  salary     Decimal? @db.Decimal(15, 2)
+  hourlyRate Decimal? @db.Decimal(10, 2)
+  currency   String   @default("UZS") @db.VarChar(3)
+
+  // Access Control
+  accessLevel Int @default(1) // 1-4
+
+  // FaceID
+  faceRegistered Boolean   @default(false)
+  faceImages     String[] // S3 URLs
+  faceEmbeddings Json? // Face recognition embeddings
+  lastFaceUpdate DateTime?
+
+  // Documents
+  passportNumber String? @db.VarChar(20)
+  inn            String? @unique @db.VarChar(20) // Tax ID
+  documents      Json? // Contract, certificates, etc.
+
+  // Statistics
+  totalDaysPresent   Int     @default(0)
+  totalDaysLate      Int     @default(0)
+  totalDaysAbsent    Int     @default(0)
+  totalWorkHours     Decimal @default(0) @db.Decimal(10, 2)
+  totalOvertimeHours Decimal @default(0) @db.Decimal(10, 2)
+
+  // Leave Balances
+  annualLeaveBalance   Int @default(20) // Days per year
+  sickLeaveBalance     Int @default(10)
+  personalLeaveBalance Int @default(3)
+
+  // System
+  userId   String  @unique // Linked User account
+  isActive Boolean @default(true)
+  notes    String? @db.Text
+
+  // Timestamps
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  user               User              @relation(fields: [userId], references: [id])
+  department         Department        @relation("DepartmentEmployees", fields: [departmentId], references: [id])
+  position           Position          @relation(fields: [positionId], references: [id])
+  workSchedule       WorkSchedule      @relation(fields: [workScheduleId], references: [id])
+  attendances        Attendance[]
+  leaves             Leave[]
+  shifts             ShiftAssignment[]
+  entries            Entry[]
+  managedDepartments Department[]      @relation("DepartmentManager")
+  departments        Department[]
+
+  @@index([employeeCode])
+  @@index([email])
+  @@index([departmentId])
+  @@index([employmentStatus])
+  @@map("employees")
+}
+
+enum Gender {
+  MALE
+  FEMALE
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  INTERN
+}
+
+enum EmploymentStatus {
+  ACTIVE
+  ON_LEAVE
+  SUSPENDED
+  TERMINATED
+}
+
+model Department {
+  id String @id @default(uuid())
+
+  code        String  @unique @db.VarChar(20) // IT, HR, SALES
+  name        String  @db.VarChar(100) // IT Bo'limi
+  description String? @db.Text
+
+  // Hierarchy
+  parentId  String?
+  managerId String? // Department head
+
+  // Location
+  location String? @db.VarChar(100)
+  floor    Int?
+
+  // Budget (optional)
+  annualBudget Decimal? @db.Decimal(15, 2)
+
+  // Status
+  isActive Boolean @default(true)
+
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  parent     Department?  @relation("DepartmentHierarchy", fields: [parentId], references: [id])
+  children   Department[] @relation("DepartmentHierarchy")
+  manager    Employee?    @relation("DepartmentManager", fields: [managerId], references: [id])
+  employees  Employee[]   @relation("DepartmentEmployees")
+  employee   Employee?    @relation(fields: [employeeId], references: [id])
+  employeeId String?
+
+  @@index([code])
+  @@index([managerId])
+  @@map("departments")
+}
+
+model Position {
+  id String @id @default(uuid())
+
+  code        String  @unique @db.VarChar(20)
+  title       String  @db.VarChar(100) // Backend Developer
+  description String? @db.Text
+
+  // Requirements
+  requiredSkills    String[]
+  requiredEducation String?  @db.VarChar(100)
+  experienceYears   Int?
+
+  // Compensation Range
+  minSalary Decimal? @db.Decimal(15, 2)
+  maxSalary Decimal? @db.Decimal(15, 2)
+
+  // Level
+  level String? @db.VarChar(20) // Junior, Mid, Senior
+
+  // Status
+  isActive Boolean @default(true)
+
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  employees Employee[]
+
+  @@index([code])
+  @@map("positions")
+}
+
+model WorkSchedule {
+  id String @id @default(uuid())
+
+  name String       @db.VarChar(100) // Day Shift, Night Shift
+  type ScheduleType
+
+  // Timing
+  startTime     String @db.VarChar(5) // 09:00
+  endTime       String @db.VarChar(5) // 18:00
+  breakDuration Int    @default(60) // minutes
+
+  // Weekly Pattern
+  workDays Int[] // [1,2,3,4,5] = Monday-Friday
+
+  // Grace Period
+  lateGracePeriod       Int @default(5) // minutes
+  earlyLeaveGracePeriod Int @default(5)
+
+  // Flexibility
+  isFlexible     Boolean @default(false)
+  coreHoursStart String? @db.VarChar(5) // 10:00 (for flexible)
+  coreHoursEnd   String? @db.VarChar(5) // 16:00
+
+  // Status
+  isActive Boolean @default(true)
+
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  employees Employee[]
+
+  @@map("work_schedules")
+}
+
+enum ScheduleType {
+  DAY_SHIFT
+  NIGHT_SHIFT
+  ROTATING
+  FLEXIBLE
+}
+
+model Attendance {
+  id String @id @default(uuid())
+
+  employeeId String
+  date       DateTime @db.Date
+
+  // Check-in/out
+  checkInTime    DateTime? @db.Time
+  checkOutTime   DateTime? @db.Time
+  checkInMethod  String?   @db.VarChar(20) // FACE_ID, MANUAL, CARD
+  checkOutMethod String?   @db.VarChar(20)
+
+  // Location
+  checkInLocation  String? @db.VarChar(100)
+  checkOutLocation String? @db.VarChar(100)
+
+  // Work Hours
+  workHours     Decimal? @db.Decimal(5, 2) // 8.5
+  breakHours    Decimal? @db.Decimal(5, 2) // 1.0
+  overtimeHours Decimal? @db.Decimal(5, 2) // 2.0
+
+  // Status
+  status            AttendanceStatus
+  lateMinutes       Int? // Minutes late
+  earlyLeaveMinutes Int?
+
+  // Approval
+  isApproved Boolean   @default(false)
+  approvedBy String?
+  approvedAt DateTime?
+
+  // Notes
+  notes String? @db.Text
+
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  employee Employee @relation(fields: [employeeId], references: [id])
+
+  @@unique([employeeId, date])
+  @@index([employeeId])
+  @@index([date])
+  @@index([status])
+  @@map("attendances")
+}
+
+enum AttendanceStatus {
+  PRESENT
+  LATE
+  ABSENT
+  ON_LEAVE
+  HALF_DAY
+  WEEKEND
+  HOLIDAY
+}
+
+model Leave {
+  id String @id @default(uuid())
+
+  employeeId String
+  leaveType  LeaveType
+
+  // Dates
+  startDate DateTime @db.Date
+  endDate   DateTime @db.Date
+  totalDays Int // Working days count
+
+  // Request Info
+  reason           String   @db.Text
+  attachments      String[] // Document URLs
+  emergencyContact String?  @db.VarChar(20)
+
+  // Status
+  status LeaveStatus @default(PENDING)
+
+  // Approval Workflow
+  currentApprover String?
+  approvalStage   String? // MANAGER, HR, DIRECTOR
+  approvalHistory Json? // Array of approval steps
+
+  // Final Decision
+  approvedBy      String?
+  approvedAt      DateTime?
+  rejectedBy      String?
+  rejectedAt      DateTime?
+  rejectionReason String?   @db.Text
+
+  // Timestamps
+  requestedAt DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  employee Employee @relation(fields: [employeeId], references: [id])
+
+  @@index([employeeId])
+  @@index([status])
+  @@index([startDate, endDate])
+  @@map("leaves")
+}
+
+enum LeaveType {
+  ANNUAL // Yillik ta'til
+  SICK // Kasallik
+  PERSONAL // Shaxsiy
+  UNPAID // Maoshsiz
+  MATERNITY // Dekret
+  PATERNITY // Otalik
+  EMERGENCY // Favqulodda
+  BEREAVEMENT // Dafn marosimi
+  STUDY // O'qish
+}
+
+enum LeaveStatus {
+  PENDING // Kutilmoqda
+  APPROVED // Tasdiqlangan
+  REJECTED // Rad etilgan
+  CANCELLED // Bekor qilingan
+}
+
+model ShiftAssignment {
+  id String @id @default(uuid())
+
+  employeeId String
+  date       DateTime @db.Date
+
+  // Shift Details
+  shiftType String   @db.VarChar(20) // DAY, NIGHT, EVENING
+  startTime DateTime @db.Time
+  endTime   DateTime @db.Time
+
+  // Location
+  location   String? @db.VarChar(100)
+  department String? @db.VarChar(100)
+
+  // Status
+  isActive    Boolean @default(true)
+  isCancelled Boolean @default(false)
+
+  // Swap/Trade
+  swapRequested      Boolean @default(false)
+  swapWithEmployeeId String?
+
+  // Timestamps
+  createdBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  employee Employee @relation(fields: [employeeId], references: [id])
+
+  @@unique([employeeId, date])
+  @@index([employeeId])
+  @@index([date])
+  @@map("shift_assignments")
+}
